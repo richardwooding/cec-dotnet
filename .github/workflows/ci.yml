@@ -1,0 +1,44 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet build -c Release
+      # The vivid tests skip themselves here (no CEC_TEST_TV); see vivid.yml.
+      - run: dotnet test -c Release --no-build
+      - run: dotnet format --verify-no-changes
+      - run: dotnet pack src/CecPlayback -c Release --no-build -o artifacts
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: packages
+          path: artifacts/
+  # NativeAOT publish of the example on a native Linux arm64 runner (what a
+  # Raspberry Pi 4/5 runs): proves the library is trim- and AOT-clean, and
+  # that the native binary starts.
+  publish-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet publish examples/Remote -c Release -r linux-arm64 -o publish
+      - run: file publish/Remote && ./publish/Remote --help

@@ -1,0 +1,203 @@
+# CecPlayback
+
+[![CI](https://github.com/richardwooding/cec-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/richardwooding/cec-dotnet/actions/workflows/ci.yml)
+[![vivid](https://github.com/richardwooding/cec-dotnet/actions/workflows/vivid.yml/badge.svg)](https://github.com/richardwooding/cec-dotnet/actions/workflows/vivid.yml)
+[![NuGet](https://img.shields.io/nuget/v/CecPlayback.svg)](https://www.nuget.org/packages/CecPlayback)
+
+A small HDMI-CEC playback device for Linux, in pure managed C#: no libcec
+and no native library of its own. It drives the kernel's CEC framework
+(`/dev/cecN`) with ioctls through source-generated P/Invoke into libc, so
+it is trimming- and NativeAOT-compatible and works with any adapter that has
+a kernel driver: the Raspberry Pi's HDMI ports, other single-board
+computers, and Pulse-Eight USB adapters (`pulse8-cec`).
+
+It is a port of the Go library [cec](https://github.com/richardwooding/cec)
+(v0.1.2), with the same behaviour as its Rust and Python siblings. The
+other .NET CEC packages (LibCecSharp, AleRoe.CecSharp) wrap libcec.
+
+```sh
+dotnet add package CecPlayback
+```
+
+## What it does
+
+A `CecDevice` claims a playback logical address and handles what a media
+player needs:
+
+- **Remote keys:** the TV forwards its remote's buttons; you get a press and
+  a release event for each, as a `CecKey` (`Select`, `Up`, `RootMenu`,
+  `Back`, `Play`…). Codes without a name arrive as their value.
+- **One Touch Play:** wake the TV and switch it to your input, on demand
+  (`OneTouchPlay()`) or automatically when the TV is connected
+  (`CecDeviceOptions.WakeTv`).
+- **Standby:** put the TV to sleep (`StandbyTv()`), and get a `Standby`
+  event when the TV goes to standby.
+- **Active source:** `ActiveSource` / `InactiveSource` events when the TV
+  switches to or away from your input; `IsActive` reports the current state.
+- **Connection:** `Connected` / `Disconnected` events as the HDMI link comes
+  and goes (the TV is turned off and on, the cable is replugged).
+- Answers the TV's queries: OSD name (the name the TV shows for your
+  device), power status and menu status, and feature-aborts the rest.
+
+It isn't a full libcec replacement: no recording devices, tuners, audio
+systems or bus scanning.
+
+## Example
+
+```csharp
+using CecPlayback;
+
+await using var adapter = CecAdapter.Open("/dev/cec0", "Living room");
+var device = new CecDevice(adapter, new CecDeviceOptions { WakeTv = true });
+
+using var cts = new CancellationTokenSource();
+var run = device.RunAsync(cts.Token);
+
+await foreach (var ev in device.ReadEventsAsync(cts.Token))
+{
+    switch (ev)
+    {
+        case CecKeyEvent { Pressed: true } key:
+            Console.WriteLine($"pressed {key.Key.GetName()}");
+            break;
+        case { Kind: CecEventKind.Standby }:
+            Console.WriteLine("the TV went to standby");
+            break;
+    }
+}
+```
+
+Events come two ways; use either or both:
+
+- `ReadEventsAsync()` is an `IAsyncEnumerable<CecEvent>` backed by a
+  bounded channel per reader. It ends when `RunAsync` ends (rethrowing its
+  error if it failed). A reader that falls more than
+  `CecDeviceOptions.EventBufferCapacity` (64) events behind loses the newer
+  ones, with a logged warning.
+- `EventRaised` is a standard .NET event, raised synchronously on the thread
+  that produced the event: `RunAsync`'s for received messages, the caller's
+  for `OneTouchPlay()`.
+
+`RunAsync` completes normally when its token is cancelled or the adapter is
+disposed, and throws `CecException` if the device fails. Disposing the
+adapter from any thread stops it at once: an eventfd wakes the receive
+thread's `poll`. Pass an `ILogger` (Microsoft.Extensions.Logging) to
+`CecAdapter.Open` and `CecDevice` to see what they do.
+
+### The OSD name
+
+The name passed to `CecAdapter.Open` (at most 14 bytes of UTF-8, cut on a
+character boundary; default `Linux`) is the name the TV shows: the kernel
+answers the TV's `<Give OSD Name>` with it, and the `CecDevice` takes it
+from the adapter, so you give it once. `CecDeviceOptions.OsdName` is for
+your own `ICecTransport`s; if you set it to something else with a
+`CecAdapter`, the adapter's name still wins and the device logs a warning.
+An empty name claims `Linux`, because with an empty name the kernel would
+feature-abort `<Give OSD Name>`.
+
+### The remote example
+
+[`examples/Remote`](examples/Remote) prints the keys you press:
+
+```sh
+dotnet run --project examples/Remote -- --wake --name "Living room"
+```
+
+## Requirements
+
+- .NET 10.
+- Linux with the CEC framework (`CONFIG_CEC_CORE`, present in Raspberry Pi
+  OS and most distribution kernels) and a CEC device node, usually
+  `/dev/cec0`. On a Raspberry Pi 4 or 5 that's the HDMI port nearest the
+  power socket. Tested on linux-arm64; linux-arm and linux-x64 use the same
+  ABI.
+- Read/write access to the device: on Raspberry Pi OS, membership of the
+  `video` group.
+- Nothing else may hold the adapter in exclusive mode: stop `cec-client`,
+  Kodi or other CEC software first.
+
+On macOS and Windows `CecAdapter.Open` throws `PlatformNotSupportedException`
+(it is marked `[SupportedOSPlatform("linux")]`, so the platform analyzer
+reminds you to guard it with `OperatingSystem.IsLinux()`). The message types
+and `CecDevice` work everywhere, so you can test your code with your own
+`ICecTransport`.
+
+The adapter keeps an identical existing configuration: if the kernel already
+has the adapter configured exactly as `Open` would (by an earlier run, say),
+the claimed address is kept rather than dropped and claimed again, since a
+reclaim straight after dropping an address can land on a different one.
+
+## NativeAOT
+
+The library is marked `IsAotCompatible` and has no reflection or runtime
+code generation: P/Invoke uses `[LibraryImport]` and the kernel structs are
+blittable. To build a single native executable for a Raspberry Pi, publish
+with `PublishAot` on a Linux arm64 machine (NativeAOT does not cross-compile
+between operating systems):
+
+```sh
+dotnet publish examples/Remote -c Release -r linux-arm64
+scp examples/Remote/bin/Release/net10.0/linux-arm64/publish/Remote pi.local: && ssh pi.local ./Remote --wake
+```
+
+Without NativeAOT, `dotnet publish -r linux-arm64 --self-contained` works
+from any OS.
+
+## Testing against vivid
+
+The unit tests run anywhere (`dotnet test`). Integration tests drive real
+kernel CEC adapters provided by `vivid`, the kernel's virtual video test
+driver: it emulates an HDMI input (playing the TV) wired to an HDMI output
+(playing your device), each with a CEC adapter on a shared virtual bus. A
+test-only TV emulator claims logical address 0 on the input's adapter with
+raw ioctls and exchanges real CEC frames with a `CecDevice` on the output's
+adapter: address claims, OSD name, power and menu status queries, remote
+keys, active source and routing, standby, One Touch Play, feature aborts,
+unplugging and replugging the cable, and disposing the adapter while it is
+receiving.
+
+They run only when the device nodes are given, and skip otherwise:
+
+| Variable | Meaning |
+| --- | --- |
+| `CEC_TEST_TV` | CEC node of the vivid HDMI input, e.g. `/dev/cec0` |
+| `CEC_TEST_PLAYBACK` | CEC node of the vivid HDMI output, e.g. `/dev/cec1` |
+| `CEC_TEST_VIDEO` | vivid capture node, for the hotplug tests, e.g. `/dev/video0` (optional) |
+| `CEC_TEST_CONNECT` | value of its `hdmi_000_0_is_connected_to` control that plugs the input into the output, e.g. `2` (optional) |
+| `CEC_TEST_REQUIRE` | fail instead of skipping when the nodes are not given (CI) |
+
+On a Linux machine (vivid ships with most distribution kernels; on Ubuntu up
+to 24.04 install `linux-modules-extra-$(uname -r)`, and you also need
+`v4l-utils`):
+
+```sh
+eval "$(scripts/vivid-setup.sh)"   # modprobe vivid, connect, print the variables
+dotnet test --project tests/CecPlayback.Tests/CecPlayback.Tests.csproj --filter-trait Category=Vivid
+```
+
+The script makes the vivid device nodes world-writable, so use a test
+machine or VM. To run the tests in a container instead, for example from
+macOS against a `podman machine` VM with vivid loaded, pass the same
+variables to `scripts/test-vivid.sh`, which runs `dotnet test` in the
+`mcr.microsoft.com/dotnet/sdk:10.0` container with the device nodes passed
+through:
+
+```sh
+CEC_TEST_TV=/dev/cec0 CEC_TEST_PLAYBACK=/dev/cec1 \
+CEC_TEST_VIDEO=/dev/video0 CEC_TEST_CONNECT=2 scripts/test-vivid.sh
+```
+
+The adapters keep their addresses between runs and the kernel answers some
+messages itself, so the tests put the adapters in a known configuration
+first and filter the bus for the frames they expect. CI runs them weekly on
+`ubuntu-latest`.
+
+## Status
+
+v0.x: the API may still change. The behaviour mirrors the Go library v0.1.2,
+which is tested on a Raspberry Pi 4 with a Skyworth TV; this port is tested
+against vivid. Reports from real TVs and adapters are welcome.
+
+## Licence
+
+MIT

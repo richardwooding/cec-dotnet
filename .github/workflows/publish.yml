@@ -1,0 +1,57 @@
+name: publish
+# Packs CecPlayback and pushes it to nuget.org when a GitHub release is
+# published, with NuGet Trusted Publishing: GitHub OIDC is exchanged for a
+# one-hour API key, so no long-lived key is stored. Setup on nuget.org:
+# Trusted Publishing > add a policy for owner richardwooding, repository
+# cec-dotnet, workflow file publish.yml; then set the NUGET_USER repository
+# secret to the nuget.org profile name (not the email address). Without
+# NUGET_USER the workflow builds the package and skips the push.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Check the tag matches the project version
+        run: |
+          version=$(dotnet msbuild src/CecPlayback -getProperty:Version)
+          test "${GITHUB_REF_NAME#v}" = "$version" || { echo "tag $GITHUB_REF_NAME != version $version"; exit 1; }
+      - run: dotnet test -c Release
+      - run: dotnet pack src/CecPlayback -c Release -o artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/
+      - name: Check for the nuget.org user
+        id: check
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: |
+          if [ -n "$NUGET_USER" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::NUGET_USER is not set; skipping the push to nuget.org"
+          fi
+      - name: NuGet login (OIDC to a temporary API key)
+        if: steps.check.outputs.push == 'true'
+        uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - name: Push to nuget.org
+        if: steps.check.outputs.push == 'true'
+        # The .snupkg symbols package next to each .nupkg is pushed with it.
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

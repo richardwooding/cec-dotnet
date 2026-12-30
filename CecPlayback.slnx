@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/examples/">
+    <Project Path="examples/Remote/Remote.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/CecPlayback/CecPlayback.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CecPlayback.Tests/CecPlayback.Tests.csproj" />
+  </Folder>
+</Solution>
