@@ -10,7 +10,8 @@ namespace CecPlayback;
 /// <summary>
 /// Runs the playback-device side of the CEC protocol over an
 /// <see cref="ICecTransport"/>: remote keys, One Touch Play, standby, active
-/// source tracking, and answers to the TV's power and menu status queries.
+/// source tracking, volume keys sent to the TV or audio system, and answers to
+/// the TV's power and menu status queries.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -33,6 +34,7 @@ public sealed partial class CecDevice
     private readonly ILogger _logger;
     private readonly bool _wakeTv;
     private readonly int _eventBufferCapacity;
+    private readonly VolumeTarget _volumeTarget;
     private readonly byte[] _osdNameBytes;
     private readonly Lock _lock = new();
     private readonly List<ChannelWriter<CecEvent>> _readers = [];
@@ -40,6 +42,7 @@ public sealed partial class CecDevice
     private CecState _state = CecState.Disconnected;
     private bool _active;
     private bool _connected;
+    private bool _audioSystemPresent;
     private CecKey _lastKey;
     private bool _keyHeld;
     private int _running;
@@ -57,6 +60,7 @@ public sealed partial class CecDevice
         _logger = logger ?? NullLogger.Instance;
         _wakeTv = options.WakeTv;
         _eventBufferCapacity = options.EventBufferCapacity;
+        _volumeTarget = options.VolumeTarget;
         OsdName = ResolveOsdName(transport.OsdName, options.OsdName);
         _osdNameBytes = Encoding.UTF8.GetBytes(OsdName);
     }
@@ -97,6 +101,25 @@ public sealed partial class CecDevice
             lock (_lock)
             {
                 return _state;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether an audio system (logical address 5) has been seen on the bus
+    /// since the device last connected: any message from address 5, including
+    /// the reply to the &lt;Give System Audio Mode Status&gt; the device sends it
+    /// on connecting. Cleared when the HDMI link goes (no physical address).
+    /// With <see cref="VolumeTarget.Auto"/>, volume keys go to the audio system
+    /// while this is true and to the TV otherwise.
+    /// </summary>
+    public bool AudioSystemPresent
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _audioSystemPresent;
             }
         }
     }
@@ -223,12 +246,35 @@ public sealed partial class CecDevice
     }
 
     /// <summary>
+    /// Presses and releases Volume Up on the volume target: the audio system
+    /// if one is present (see <see cref="AudioSystemPresent"/> and
+    /// <see cref="CecDeviceOptions.VolumeTarget"/>), otherwise the TV.
+    /// </summary>
+    public void VolumeUp() => SendVolumeKey(CecKey.VolumeUp);
+
+    /// <summary>Presses and releases Volume Down on the volume target (see <see cref="VolumeUp"/>).</summary>
+    public void VolumeDown() => SendVolumeKey(CecKey.VolumeDown);
+
+    /// <summary>
+    /// Presses and releases Mute on the volume target (see <see cref="VolumeUp"/>).
+    /// Mute is a toggle, as on a remote: there is no separate unmute.
+    /// </summary>
+    public void Mute() => SendVolumeKey(CecKey.Mute);
+
+    /// <summary>
     /// Processes one received message. <see cref="RunAsync"/> calls this; it
     /// is public for tests and custom receive loops.
     /// </summary>
     public void Handle(CecMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (message.Initiator == LogicalAddress.AudioSystem)
+        {
+            lock (_lock)
+            {
+                _audioSystemPresent = true;
+            }
+        }
         if (message.Opcode is not { } op)
         {
             return;
@@ -340,7 +386,8 @@ public sealed partial class CecDevice
                 or Opcode.InactiveSource or Opcode.ImageViewOn or Opcode.TextViewOn or Opcode.ReportFeatures
                 or Opcode.VendorCommand or Opcode.VendorCommandWithId or Opcode.VendorRemoteButtonDown
                 or Opcode.VendorRemoteButtonUp or Opcode.GivePhysicalAddress or Opcode.GiveDeviceVendorId
-                or Opcode.GetCecVersion or Opcode.GiveFeatures:
+                or Opcode.GetCecVersion or Opcode.GiveFeatures
+                or Opcode.SetSystemAudioMode or Opcode.SystemAudioModeStatus:
                 // Informational, or answered by the kernel CEC core.
                 break;
 
@@ -356,8 +403,9 @@ public sealed partial class CecDevice
     /// <summary>
     /// Processes a change of the adapter's addresses, raising
     /// <see cref="CecEvent.Connected"/> or <see cref="CecEvent.Disconnected"/>
-    /// on a transition (and waking the TV on connection with
-    /// <see cref="CecDeviceOptions.WakeTv"/>). <see cref="RunAsync"/> calls
+    /// on a transition. On connection it also sends &lt;Give System Audio Mode
+    /// Status&gt; to the audio system (see <see cref="AudioSystemPresent"/>) and
+    /// wakes the TV with <see cref="CecDeviceOptions.WakeTv"/>. <see cref="RunAsync"/> calls
     /// this; it is public for tests and custom receive loops.
     /// </summary>
     public void HandleState(CecState state)
@@ -368,11 +416,19 @@ public sealed partial class CecDevice
             _state = state;
             wasConnected = _connected;
             _connected = nowConnected = state.IsConnected;
+            if (state.Physical.IsInvalid)
+            {
+                _audioSystemPresent = false;
+            }
         }
         LogAdapterState(_logger, state.Physical, (byte)state.Logical);
         if (nowConnected && !wasConnected)
         {
             Emit(CecEvent.Connected);
+            // Ask the audio system, if there is one, to make itself known: its
+            // reply (or anything else from address 5) sets AudioSystemPresent.
+            // Transmit results arrive asynchronously, so an ack isn't used.
+            Send(new CecMessage(state.Logical, LogicalAddress.AudioSystem, Opcode.GiveSystemAudioModeStatus));
             if (_wakeTv)
             {
                 OneTouchPlay();
@@ -395,6 +451,25 @@ public sealed partial class CecDevice
                 HandleState(s.State);
                 break;
         }
+    }
+
+    private void SendVolumeKey(CecKey key)
+    {
+        CecState s;
+        bool audio;
+        lock (_lock)
+        {
+            s = _state;
+            audio = _audioSystemPresent;
+        }
+        var to = _volumeTarget switch
+        {
+            VolumeTarget.Tv => LogicalAddress.Tv,
+            VolumeTarget.AudioSystem => LogicalAddress.AudioSystem,
+            _ => audio ? LogicalAddress.AudioSystem : LogicalAddress.Tv,
+        };
+        Send(new CecMessage(s.Logical, to, Opcode.UserControlPressed, (byte)key));
+        Send(new CecMessage(s.Logical, to, Opcode.UserControlReleased));
     }
 
     private void SetActive(bool active)

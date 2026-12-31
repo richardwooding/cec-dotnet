@@ -229,7 +229,7 @@ public class DeviceTests
         d.HandleState(CecState.Disconnected);
         Assert.Empty(t.Take());
         d.HandleState(Connected);
-        Assert.Equal([Opcode.ImageViewOn, Opcode.ActiveSource], t.Take().Select(m => m.Opcode!.Value));
+        Assert.Equal([Opcode.GiveSystemAudioModeStatus, Opcode.ImageViewOn, Opcode.ActiveSource], t.Take().Select(m => m.Opcode!.Value));
         Assert.Equal([CecEvent.Connected, CecEvent.ActiveSource], ev.Drain());
         d.HandleState(Connected); // no transition: nothing
         Assert.Empty(t.Take());
