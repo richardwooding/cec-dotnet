@@ -89,11 +89,11 @@ public sealed class VividTests
     /// adapter is first left configured as <paramref name="claimedAs"/>
     /// (default <paramref name="adapterName"/>) at logical address 4.
     /// </summary>
-    private static (VividEnv Env, VividTv Tv, Player Player) Setup(string adapterName = AdapterName, CecDeviceOptions? options = null, string? claimedAs = null)
+    private static (VividEnv Env, VividTv Tv, Player Player) Setup(string adapterName = AdapterName, CecDeviceOptions? options = null, string? claimedAs = null, bool audioSystem = false)
     {
         var env = VividEnv.Get();
         env.Hotplug?.Plug(); // a failed hotplug test could have left it unplugged
-        var tv = VividTv.Open(env.Tv);
+        var tv = VividTv.Open(env.Tv, audioSystem);
         try
         {
             VividPlayback.Configure(env.Playback, claimedAs ?? adapterName);
@@ -336,6 +336,60 @@ public sealed class VividTests
         Assert.Equal(new byte[] { 0x10, 0x00 }, tv.Expect(Me, Bc, Opcode.ActiveSource).Operands.ToArray());
         Assert.Equal(CecEvent.ActiveSource, p.Events.Next(Timeout));
         Assert.True(p.Device.IsActive);
+    }
+
+    /// <summary>
+    /// With no audio system on the bus, volume keys go to the TV: a
+    /// &lt;User Control Pressed&gt; with the key, then &lt;User Control Released&gt;.
+    /// </summary>
+    [Fact]
+    public async Task Volume_keys_go_to_the_tv_without_an_audio_system()
+    {
+        var (_, tv, p) = Setup();
+        using var _tv = tv;
+        await using var _p = p;
+        Assert.False(p.Device.AudioSystemPresent);
+        foreach (var (send, key) in new (Action, CecKey)[] { (p.Device.VolumeUp, CecKey.VolumeUp), (p.Device.VolumeDown, CecKey.VolumeDown), (p.Device.Mute, CecKey.Mute) })
+        {
+            send();
+            var pressed = tv.Expect(Me, Tv, Opcode.UserControlPressed);
+            Assert.Equal(new byte[] { (byte)key }, pressed.Operands.ToArray());
+            var released = tv.Expect(Me, Tv, Opcode.UserControlReleased);
+            Assert.True(released.Operands.IsEmpty);
+        }
+        Assert.False(p.Device.AudioSystemPresent);
+    }
+
+    /// <summary>
+    /// With an audio system on the bus (the TV's adapter also claims address
+    /// 5): the device asks it for its status on connecting, its reply marks it
+    /// present, and volume keys then go to it rather than the TV.
+    /// </summary>
+    [Fact]
+    public async Task Volume_keys_go_to_the_audio_system_once_it_answers()
+    {
+        const LogicalAddress Audio = LogicalAddress.AudioSystem;
+        var env = VividEnv.Get();
+        env.Hotplug?.Plug();
+        using var tv = VividTv.Open(env.Tv, audioSystem: true);
+        VividPlayback.Configure(env.Playback, AdapterName);
+        tv.Drain();
+        await using var p = Player.Start(env, AdapterName);
+        p.Events.Expect(CecEvent.Connected, Timeout);
+        tv.Expect(Me, Audio, Opcode.GiveSystemAudioModeStatus);
+        Assert.False(p.Device.AudioSystemPresent);
+        Assert.True(tv.Transmit(new CecMessage(Audio, Me, Opcode.SystemAudioModeStatus, 0x01)), "audio system: status not acked");
+        Sync(tv);
+        Assert.True(p.Device.AudioSystemPresent);
+        foreach (var (send, key) in new (Action, CecKey)[] { (p.Device.VolumeUp, CecKey.VolumeUp), (p.Device.VolumeDown, CecKey.VolumeDown), (p.Device.Mute, CecKey.Mute) })
+        {
+            send();
+            Assert.Equal(new byte[] { (byte)key }, tv.Expect(Me, Audio, Opcode.UserControlPressed).Operands.ToArray());
+            tv.Expect(Me, Audio, Opcode.UserControlReleased);
+        }
+        // Nothing was feature-aborted, and no key went to the TV.
+        Sync(tv);
+        Assert.DoesNotContain(tv.Seen, m => m.Initiator == Me && (m.Opcode == Opcode.FeatureAbort || (m.Destination == Tv && m.Opcode == Opcode.UserControlPressed)));
     }
 
     /// <summary>

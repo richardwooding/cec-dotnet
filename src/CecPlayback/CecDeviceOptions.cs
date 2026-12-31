@@ -31,4 +31,26 @@ public sealed record CecDeviceOptions
     /// buffers before further events are dropped (with a warning). Default 64.
     /// </summary>
     public int EventBufferCapacity { get; init; } = 64;
+
+    /// <summary>
+    /// Where <see cref="CecDevice.VolumeUp"/>, <see cref="CecDevice.VolumeDown"/>
+    /// and <see cref="CecDevice.Mute"/> send their keys. Default
+    /// <see cref="CecPlayback.VolumeTarget.Auto"/>: the audio system if one has
+    /// been seen on the bus, otherwise the TV.
+    /// </summary>
+    public VolumeTarget VolumeTarget { get; init; }
+}
+
+/// <summary>Where a <see cref="CecDevice"/> sends volume keys.</summary>
+public enum VolumeTarget
+{
+    /// <summary>
+    /// The audio system (logical address 5) if the device has seen one on the
+    /// bus (<see cref="CecDevice.AudioSystemPresent"/>), otherwise the TV.
+    /// </summary>
+    Auto = 0,
+    /// <summary>Always the TV (logical address 0).</summary>
+    Tv = 1,
+    /// <summary>Always the audio system (logical address 5).</summary>
+    AudioSystem = 2,
 }

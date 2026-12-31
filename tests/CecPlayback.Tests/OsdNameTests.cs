@@ -68,6 +68,7 @@ public class OsdNameTests
         var t = new NamedTransport("Kitchen") { State = new CecState(new PhysicalAddress(0x1000), LogicalAddress.Playback1) };
         var d = new CecDevice(t);
         d.HandleState(t.State);
+        t.Take(); // the connection's <Give System Audio Mode Status>
         d.Handle(CecMessage.Decode([0x04, (byte)Opcode.GiveOsdName]));
         var sent = Assert.Single(t.Take());
         Assert.Equal(new CecMessage(LogicalAddress.Playback1, LogicalAddress.Tv, Opcode.SetOsdName, "Kitchen"u8), sent);
@@ -79,6 +80,7 @@ public class OsdNameTests
         var t = new FakeTransport { State = new CecState(new PhysicalAddress(0x1000), LogicalAddress.Playback1) };
         var d = new CecDevice(t, new CecDeviceOptions { OsdName = "Wohnzimmer Feü" });
         d.HandleState(t.State);
+        t.Take(); // the connection's <Give System Audio Mode Status>
         d.Handle(CecMessage.Decode([0x04, (byte)Opcode.GiveOsdName]));
         Assert.Equal("Wohnzimmer Fe"u8.ToArray(), Assert.Single(t.Take()).Operands.ToArray());
     }

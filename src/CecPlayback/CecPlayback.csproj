@@ -9,7 +9,7 @@
     <!-- NuGet package -->
     <PackageId>CecPlayback</PackageId>
     <Title>CecPlayback</Title>
-    <Description>A small HDMI-CEC playback device for Linux in pure managed C#: no libcec. It drives the kernel CEC framework (/dev/cecN) with ioctls: remote keys, One Touch Play, standby, active source tracking. NativeAOT and trimming compatible.</Description>
+    <Description>A small HDMI-CEC playback device for Linux in pure managed C#: no libcec. It drives the kernel CEC framework (/dev/cecN) with ioctls: remote keys, One Touch Play, standby, volume keys, active source tracking. NativeAOT and trimming compatible.</Description>
     <PackageTags>cec;hdmi-cec;hdmi;linux;raspberry-pi;remote;tv;nativeaot</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

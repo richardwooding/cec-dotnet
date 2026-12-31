@@ -102,13 +102,23 @@ internal sealed unsafe class VividTv : IDisposable
     /// <summary>Everything received so far, oldest first.</summary>
     public List<CecMessage> Seen { get; } = [];
 
-    public static VividTv Open(string path)
+    // From linux/cec.h; the library itself never claims an audio system.
+    private const byte LogAddrTypeAudioSystem = 4;
+    private const byte PrimDevtypeAudioSystem = 5;
+    private const byte AllDevtypeAudioSystem = 0x08;
+
+    /// <summary>
+    /// Opens the TV. With <paramref name="audioSystem"/> the same adapter also
+    /// claims logical address 5 (an audio system), so the bus has a soundbar
+    /// on it; <see cref="Transmit"/> can then send from either address.
+    /// </summary>
+    public static VividTv Open(string path, bool audioSystem = false)
     {
         var fd = OpenBlocking(path);
         var tv = new VividTv(fd);
         var mode = CecAbi.ModeInitiator | CecAbi.ModeFollower;
         Check(Libc.Ioctl(fd, CecAbi.SMode, ref mode), "TV: set mode");
-        tv.Claim();
+        tv.Claim(audioSystem);
         return tv;
     }
 
@@ -127,12 +137,12 @@ internal sealed unsafe class VividTv : IDisposable
     /// answering polls on vivid, and the kernel then falls back to 14
     /// (Specific): reclaim until it lands on 0.
     /// </summary>
-    private void Claim()
+    private void Claim(bool audioSystem)
     {
         var want = new CecLogAddrs
         {
             CecVersion = CecAbi.CecVersion14,
-            NumLogAddrs = 1,
+            NumLogAddrs = (byte)(audioSystem ? 2 : 1),
             VendorId = CecAbi.VendorIdNone,
         };
         ((Span<byte>)want.LogAddr).Fill(CecAbi.LogAddrInvalid);
@@ -140,16 +150,22 @@ internal sealed unsafe class VividTv : IDisposable
         want.PrimaryDeviceType[0] = CecAbi.PrimDevtypeTv;
         want.LogAddrType[0] = CecAbi.LogAddrTypeTv;
         want.AllDeviceTypes[0] = CecAbi.AllDevtypeTv;
+        if (audioSystem)
+        {
+            want.PrimaryDeviceType[1] = PrimDevtypeAudioSystem;
+            want.LogAddrType[1] = LogAddrTypeAudioSystem;
+            want.AllDeviceTypes[1] = AllDevtypeAudioSystem;
+        }
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
         while (true)
         {
             var cur = default(CecLogAddrs);
             Check(Libc.Ioctl(_fd, CecAbi.AdapGLogAddrs, ref cur), "TV: get addrs");
-            if (cur.SameConfigurationAs(want) && cur.Primary == 0)
+            if (cur.SameConfigurationAs(want) && cur.Primary == 0 && (!audioSystem || cur.LogAddr[1] == (byte)CecPlayback.LogicalAddress.AudioSystem))
             {
                 return;
             }
-            Assert.True(DateTime.UtcNow < deadline, $"TV did not get logical address 0 (last: {cur.Primary})");
+            Assert.True(DateTime.UtcNow < deadline, $"TV did not get logical address 0{(audioSystem ? " and 5" : "")} (last: {cur.Primary}, {cur.LogAddr[1]})");
             var none = default(CecLogAddrs);
             Check(Libc.Ioctl(_fd, CecAbi.AdapSLogAddrs, ref none), "TV: clear addrs");
             var la = want;

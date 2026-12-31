@@ -32,6 +32,9 @@ player needs:
   (`CecDeviceOptions.WakeTv`).
 - **Standby:** put the TV to sleep (`StandbyTv()`), and get a `Standby`
   event when the TV goes to standby.
+- **Volume:** turn the volume up or down or toggle mute (`VolumeUp()`,
+  `VolumeDown()`, `Mute()`) on the TV, or on an audio system if there is
+  one. See [Volume](#volume).
 - **Active source:** `ActiveSource` / `InactiveSource` events when the TV
   switches to or away from your input; `IsActive` reports the current state.
 - **Connection:** `Connected` / `Disconnected` events as the HDMI link comes
@@ -39,8 +42,9 @@ player needs:
 - Answers the TV's queries: OSD name (the name the TV shows for your
   device), power status and menu status, and feature-aborts the rest.
 
-It isn't a full libcec replacement: no recording devices, tuners, audio
-systems or bus scanning.
+It isn't a full libcec replacement: no recording devices, tuners or bus
+scanning. Audio-system support is limited to sending volume keys: no System
+Audio Mode control, no audio status or volume level, no ARC.
 
 ## Example
 
@@ -94,6 +98,39 @@ your own `ICecTransport`s; if you set it to something else with a
 `CecAdapter`, the adapter's name still wins and the device logs a warning.
 An empty name claims `Linux`, because with an empty name the kernel would
 feature-abort `<Give OSD Name>`.
+
+### Volume
+
+`VolumeUp()`, `VolumeDown()` and `Mute()` each send `<User Control
+Pressed>` with the key (Volume Up, Volume Down, Mute) followed by `<User
+Control Released>`, as a remote does. Mute is a toggle; there is no separate
+unmute, and the device can't tell whether the sound is muted.
+
+Where the keys go depends on `CecDeviceOptions.VolumeTarget`:
+
+- `VolumeTarget.Auto` (the default): to the audio system (logical address
+  5) if the device has seen one, otherwise to the TV (address 0). The CEC
+  specification sends volume keys to the audio system when there is one; a
+  TV with a soundbar on ARC usually passes them on itself.
+- `VolumeTarget.Tv`: always to the TV.
+- `VolumeTarget.AudioSystem`: always to the audio system.
+
+The device counts an audio system as present once it receives any message
+from address 5, such as its `<Report Physical Address>`, `<Set System Audio
+Mode>` or `<Active Source>` broadcasts. Each time it connects it also sends
+`<Give System Audio Mode Status>` to address 5, so a soundbar that is
+already on announces itself with its reply. Unplugging (no physical address)
+forgets it. `AudioSystemPresent` reports what the device currently believes.
+
+Like `OneTouchPlay()` and `StandbyTv()`, these send without waiting: a
+failed transmit is logged, not thrown, and nothing confirms the TV or
+soundbar acted on the key.
+
+**Caveat:** this follows the CEC specification and is tested against
+vivid's virtual adapters, but it hasn't been tried with a real TV or
+soundbar yet. TVs and soundbars differ in which of these messages they
+accept, so if volume doesn't change, try the other `VolumeTarget`.
+Reports are welcome.
 
 ### The remote example
 
@@ -152,7 +189,8 @@ driver: it emulates an HDMI input (playing the TV) wired to an HDMI output
 test-only TV emulator claims logical address 0 on the input's adapter with
 raw ioctls and exchanges real CEC frames with a `CecDevice` on the output's
 adapter: address claims, OSD name, power and menu status queries, remote
-keys, active source and routing, standby, One Touch Play, feature aborts,
+keys, active source and routing, standby, One Touch Play, volume keys
+(including an audio system on the same bus), feature aborts,
 unplugging and replugging the cable, and disposing the adapter while it is
 receiving.
 

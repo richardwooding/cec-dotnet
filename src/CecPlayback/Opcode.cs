@@ -26,6 +26,12 @@ public enum Opcode : byte
     GiveOsdName = 0x46,
     /// <summary>&lt;Set OSD Name&gt;</summary>
     SetOsdName = 0x47,
+    /// <summary>&lt;Set System Audio Mode&gt;</summary>
+    SetSystemAudioMode = 0x72,
+    /// <summary>&lt;Give System Audio Mode Status&gt;</summary>
+    GiveSystemAudioModeStatus = 0x7d,
+    /// <summary>&lt;System Audio Mode Status&gt;</summary>
+    SystemAudioModeStatus = 0x7e,
     /// <summary>&lt;Routing Change&gt;</summary>
     RoutingChange = 0x80,
     /// <summary>&lt;Routing Information&gt;</summary>
