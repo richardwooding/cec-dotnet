@@ -21,6 +21,15 @@ public class KeyTests
     }
 
     [Fact]
+    public void Libcec_aliases_keep_the_canonical_names()
+    {
+        Assert.Equal(CecKey.MediaTopMenu, CecKey.TopMenu);
+        Assert.Equal(CecKey.MediaContextMenu, CecKey.DvdMenu);
+        Assert.Equal("MediaTopMenu", CecKey.TopMenu.GetName());
+        Assert.Equal("MediaContextMenu", CecKey.DvdMenu.GetName());
+    }
+
+    [Fact]
     public void Unknown_codes_are_preserved()
     {
         var k = (CecKey)0x5b;
@@ -33,7 +42,8 @@ public class KeyTests
     [Fact]
     public void Every_member_has_a_name_and_names_are_unique()
     {
-        var keys = Enum.GetValues<CecKey>();
+        // Distinct: TopMenu and DvdMenu are second names for 0x10 and 0x11.
+        var keys = Enum.GetValues<CecKey>().Distinct().ToArray();
         Assert.Equal(89, keys.Length); // as in the Go and Rust tables
         Assert.All(keys, k => Assert.NotNull(k.TryGetName()));
         Assert.Equal(keys.Length, keys.Select(k => k.GetName()).Distinct().Count());

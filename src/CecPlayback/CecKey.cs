@@ -50,6 +50,18 @@ public enum CecKey : byte
     MediaTopMenu = 0x10,
     /// <summary><c>MediaContextMenu</c> (0x11).</summary>
     MediaContextMenu = 0x11,
+    /// <summary>
+    /// libcec's name for 0x10, the same value as <see cref="MediaTopMenu"/>. A
+    /// Toshiba TV sends its Top Menu button as a vendor command, which arrives
+    /// as this key; <see cref="CecKeyExtensions.GetName"/> names it <c>MediaTopMenu</c>.
+    /// </summary>
+    TopMenu = MediaTopMenu,
+    /// <summary>
+    /// libcec's name for 0x11, the same value as <see cref="MediaContextMenu"/>.
+    /// A Toshiba TV sends its DVD Menu button as a vendor command, which
+    /// arrives as this key; <see cref="CecKeyExtensions.GetName"/> names it <c>MediaContextMenu</c>.
+    /// </summary>
+    DvdMenu = MediaContextMenu,
     /// <summary><c>NumberEntryMode</c> (0x1d).</summary>
     NumberEntryMode = 0x1d,
     /// <summary><c>Number11</c> (0x1e).</summary>

@@ -26,7 +26,10 @@ player needs:
 
 - **Remote keys:** the TV forwards its remote's buttons; you get a press and
   a release event for each, as a `CecKey` (`Select`, `Up`, `RootMenu`,
-  `Back`, `Play`…). Codes without a name arrive as their value.
+  `Back`, `Play`…). Codes without a name arrive as their value. Samsung TVs
+  send some buttons, Return among them, as vendor remote buttons; those
+  arrive as keys too, as do a few other brands' quirks (see
+  [TV brands](#tv-brands)).
 - **One Touch Play:** wake the TV and switch it to your input, on demand
   (`OneTouchPlay()`) or automatically when the TV is connected
   (`CecDeviceOptions.WakeTv`).
@@ -164,6 +167,43 @@ when the ioctl fails, for example on a node that isn't a CEC adapter.
 The Go library's version of this was checked on a Raspberry Pi 4 with the TV
 on the second port; this port is tested against vivid.
 
+### TV brands
+
+Some TVs send remote keys, or expect a handshake, in their own
+vendor-specific way. The `CecDevice` asks the TV for its vendor ID each time
+it connects (`TvVendorId` reports it, as `CecVendor.LG`,
+`CecVendor.Samsung` and so on, or null until the TV answers) and handles
+these, following [libcec](https://github.com/Pulse-Eight/libcec)'s vendor
+handlers, as the Go library does:
+
+| TV | What the `CecDevice` does | Automatic? |
+| --- | --- | --- |
+| Samsung (Anynet+) | Reads `<Vendor Remote Button Down/Up>` as key presses and releases: Return arrives as `CecKey.Back`. | Yes |
+| Toshiba | Reads the Top Menu and DVD Menu buttons, which arrive as vendor commands, as `CecKey.TopMenu` and `CecKey.DvdMenu` (libcec's names for `MediaTopMenu` and `MediaContextMenu`, which `GetName()` still reports). | Yes |
+| Philips | The TV repeats a held key's press without a release, and some keys (Info) keep repeating after one press. For navigation, number, colour and Exit keys a repeat becomes a release and a new press; repeats of other keys are dropped. | Yes, when the TV reports Philips |
+| LG (SimpLink) | Answers the SimpLink handshake: init, connect and power-status requests. When the TV asks to power the device on, it becomes the active source. | When the TV reports LG; the TV may only start SimpLink with `MatchTvVendor` |
+| Panasonic | Answers the TV's request, and its power-up broadcast, with the capabilities that enable more buttons on its remote. | When the TV reports Panasonic; may need `MatchTvVendor` |
+
+`CecDeviceOptions.MatchTvVendor` (off by default) makes the device claim the
+TV's vendor ID for an LG, Panasonic, Toshiba or Philips TV, as libcec does:
+some of these only start their handshakes with a device of their own brand.
+The adapter drops and re-claims its logical address to do so
+(`CecAdapter.SetVendorId`), which the `CecDevice` doesn't report as a
+disconnect; vivid can hand out the next playback address (8 instead of 4) on
+that claim. A custom `ICecTransport` needs to implement `ICecVendorIdSetter`
+for the option to work; without it the device logs a warning.
+
+Other TVs are unaffected: without the TV reporting that vendor, these vendor
+commands are ignored as before.
+
+**Caveat:** only Samsung has been tried with a real TV, and that was with
+the Go library. The others follow libcec's handlers, and this port has been
+tested only against vivid, so reports are welcome. Compared with libcec this
+is simpler: an LG power-on claims the active source at once instead of after
+3 s, the device always reports its power as on (libcec sometimes says
+standby or "turning on" to an LG), and libcec's timers and power-state
+tracking for these brands are left out.
+
 ### The remote example
 
 [`examples/Remote`](examples/Remote) prints the keys you press:
@@ -222,7 +262,8 @@ test-only TV emulator claims logical address 0 on the input's adapter with
 raw ioctls and exchanges real CEC frames with a `CecDevice` on the output's
 adapter: address claims, OSD name, power and menu status queries, remote
 keys, active source and routing, standby, One Touch Play, volume keys
-(including an audio system on the same bus), feature aborts,
+(including an audio system on the same bus), the TV-brand quirks (with the
+TV claiming a vendor ID), feature aborts,
 unplugging and replugging the cable, and disposing the adapter while it is
 receiving.
 

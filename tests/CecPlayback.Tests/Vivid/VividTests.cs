@@ -78,7 +78,7 @@ public sealed class VividTests
     private const LogicalAddress Me = LogicalAddress.Playback1;
     private const LogicalAddress Tv = LogicalAddress.Tv;
     private const LogicalAddress Bc = LogicalAddress.Broadcast;
-    private const string AdapterName = "vivid adapter";
+    internal const string AdapterName = "vivid adapter";
     private const string OptionsName = "vivid options";
     private static readonly PhysicalAddress OurPhys = new(0x1000);
     private static readonly TimeSpan Timeout = VividTv.Timeout;
@@ -89,11 +89,11 @@ public sealed class VividTests
     /// adapter is first left configured as <paramref name="claimedAs"/>
     /// (default <paramref name="adapterName"/>) at logical address 4.
     /// </summary>
-    private static (VividEnv Env, VividTv Tv, Player Player) Setup(string adapterName = AdapterName, CecDeviceOptions? options = null, string? claimedAs = null, bool audioSystem = false)
+    internal static (VividEnv Env, VividTv Tv, Player Player) Setup(string adapterName = AdapterName, CecDeviceOptions? options = null, string? claimedAs = null, bool audioSystem = false, uint vendorId = CecAbi.VendorIdNone)
     {
         var env = VividEnv.Get();
         env.Hotplug?.Plug(); // a failed hotplug test could have left it unplugged
-        var tv = VividTv.Open(env.Tv, audioSystem);
+        var tv = VividTv.Open(env.Tv, audioSystem, vendorId);
         try
         {
             VividPlayback.Configure(env.Playback, claimedAs ?? adapterName);
@@ -110,11 +110,11 @@ public sealed class VividTests
     }
 
     /// <summary>Waits until the device has handled everything sent before now: it answers a fresh query only after earlier traffic.</summary>
-    private static void Sync(VividTv tv)
+    internal static void Sync(VividTv tv, LogicalAddress at = Me)
     {
         tv.Drain();
-        tv.Send(Opcode.GiveDevicePowerStatus, Me);
-        tv.Expect(Me, Tv, Opcode.ReportPowerStatus);
+        tv.Send(Opcode.GiveDevicePowerStatus, at);
+        tv.Expect(at, Tv, Opcode.ReportPowerStatus);
     }
 
     /// <summary>Asks for the OSD name; returns every &lt;Set OSD Name&gt; before the answer to a following power status query (so a duplicate would show).</summary>

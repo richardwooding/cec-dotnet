@@ -118,14 +118,15 @@ public class VolumeTests
         d.HandleState(new CecState(new PhysicalAddress(0x1000), LogicalAddress.Unregistered)); // claim pending
         Assert.Empty(t.Take());
         var query = new CecMessage(Me, LogicalAddress.AudioSystem, Opcode.GiveSystemAudioModeStatus);
+        var vendorQuery = new CecMessage(Me, LogicalAddress.Tv, Opcode.GiveDeviceVendorId); // see VendorTests
         d.HandleState(Connected);
-        Assert.Equal([query], t.Take());
+        Assert.Equal([query, vendorQuery], t.Take());
         Assert.Equal(new byte[] { 0x45, 0x7d }, query.Encode());
         d.HandleState(Connected); // no transition: not again
         Assert.Empty(t.Take());
         d.HandleState(CecState.Disconnected);
         d.HandleState(Connected);
-        Assert.Equal([query], t.Take());
+        Assert.Equal([query, vendorQuery], t.Take());
     }
 
     [Fact]

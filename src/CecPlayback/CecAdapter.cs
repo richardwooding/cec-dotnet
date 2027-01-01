@@ -27,16 +27,20 @@ namespace CecPlayback;
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("linux")]
-public sealed partial class CecAdapter : ICecTransport, IAsyncDisposable
+public sealed partial class CecAdapter : ICecTransport, ICecVendorIdSetter, IAsyncDisposable
 {
     private const int ReceiveBufferCapacity = 256;
     private static readonly TimeSpan ReaderJoinTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ClaimBusyTimeout = TimeSpan.FromSeconds(1);
+    private const int EBusy = 16;
 
     private readonly FileDescriptor _fd;
     private readonly FileDescriptor _wake;
     private readonly ILogger _logger;
     private readonly Lock _transmitLock = new();
     private readonly Lock _readerLock = new();
+    private readonly Lock _claimLock = new();
+    private uint _vendorId = CecAbi.VendorIdNone;
     private readonly Channel<CecReceived> _received = Channel.CreateBounded<CecReceived>(
         new BoundedChannelOptions(ReceiveBufferCapacity) { SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private Thread? _reader;
@@ -84,7 +88,7 @@ public sealed partial class CecAdapter : ICecTransport, IAsyncDisposable
         {
             var mode = CecAbi.ModeInitiator | CecAbi.ModeFollower;
             Check(Libc.Ioctl(fd, CecAbi.SMode, ref mode), "set mode");
-            var name = Claim(fd, osdName);
+            var name = Claim(fd, osdName, CecAbi.VendorIdNone);
             wake = new FileDescriptor(Libc.EventFd(0, Libc.EfdCloExec | Libc.EfdNonBlock));
             if (wake.IsInvalid)
             {
@@ -171,7 +175,52 @@ public sealed partial class CecAdapter : ICecTransport, IAsyncDisposable
     /// </summary>
     public string OsdName { get; private init; } = "";
 
-    private static string Claim(FileDescriptor fd, string? osdName)
+    /// <summary>
+    /// Re-claims the adapter's logical address with the given vendor ID, which
+    /// the kernel then broadcasts with &lt;Device Vendor ID&gt; and answers
+    /// &lt;Give Device Vendor ID&gt; with. A <see cref="CecDevice"/> calls this
+    /// for <see cref="CecDeviceOptions.MatchTvVendor"/>.
+    /// </summary>
+    /// <param name="vendorId">A 24-bit IEEE OUI (see <see cref="CecVendor"/>), or <c>0xFFFFFFFF</c> for none (what <see cref="Open"/> claims with).</param>
+    /// <remarks>
+    /// Setting the vendor ID the adapter already has does nothing. Otherwise
+    /// the address is dropped and the kernel claims it again in the
+    /// background; <see cref="CecStateChanged"/> items report the result (on
+    /// vivid the claim may land on the next playback address, 8 instead of 4).
+    /// The kernel refuses a new configuration while it is still claiming the
+    /// last one, e.g. just after the cable is plugged in: that is retried for
+    /// up to a second.
+    /// </remarks>
+    /// <exception cref="PlatformNotSupportedException">Not on Linux.</exception>
+    /// <exception cref="CecException">The kernel refused the configuration.</exception>
+    public void SetVendorId(uint vendorId)
+    {
+        ThrowIfUnsupported();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_claimLock)
+        {
+            if (vendorId == _vendorId)
+            {
+                return;
+            }
+            var deadline = DateTime.UtcNow + ClaimBusyTimeout;
+            while (true)
+            {
+                try
+                {
+                    Claim(_fd, OsdName, vendorId);
+                    _vendorId = vendorId;
+                    return;
+                }
+                catch (CecException e) when (e.Errno == EBusy && DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(20);
+                }
+            }
+        }
+    }
+
+    private static string Claim(FileDescriptor fd, string? osdName, uint vendorId)
     {
         var name = OsdNameRules.Truncate(osdName);
         if (name.Length == 0)
@@ -179,7 +228,7 @@ public sealed partial class CecAdapter : ICecTransport, IAsyncDisposable
             // With no name the kernel feature-aborts <Give OSD Name>.
             name = OsdNameRules.Default;
         }
-        var want = CecLogAddrs.Playback(Encoding.UTF8.GetBytes(name));
+        var want = CecLogAddrs.Playback(Encoding.UTF8.GetBytes(name), vendorId);
         var cur = default(CecLogAddrs);
         Check(Libc.Ioctl(fd, CecAbi.AdapGLogAddrs, ref cur), "get log addrs");
         if (cur.SameConfigurationAs(want))

@@ -40,6 +40,29 @@ public class DeviceTests
         Assert.Empty(ev.Drain());
     }
 
+    /// <summary>
+    /// A Samsung TV sends Return as &lt;Vendor Remote Button Down&gt; 0x91 (seen
+    /// on a 2020s Samsung 4K set, with the Go library), and sometimes no Up at all.
+    /// </summary>
+    [Fact]
+    public void Samsung_vendor_remote_buttons_are_keys()
+    {
+        var (d, _, ev) = NewDevice();
+        d.Handle(Frame(0x04, (byte)Opcode.VendorRemoteButtonDown, 0x91));
+        d.Handle(Frame(0x04, (byte)Opcode.VendorRemoteButtonUp));
+        d.Handle(Frame(0x04, (byte)Opcode.VendorRemoteButtonDown, 0x91));
+        d.Handle(Frame(0x04, (byte)Opcode.UserControlPressed, 0x03)); // Left, no Up before it
+        Assert.Equal(
+            [
+                new CecKeyEvent(CecKey.Back, true),
+                new CecKeyEvent(CecKey.Back, false),
+                new CecKeyEvent(CecKey.Back, true),
+                new CecKeyEvent(CecKey.Back, false),
+                new CecKeyEvent(CecKey.Left, true),
+            ],
+            ev.Drain());
+    }
+
     [Fact]
     public void Key_change_without_release_releases_previous()
     {
@@ -229,7 +252,8 @@ public class DeviceTests
         d.HandleState(CecState.Disconnected);
         Assert.Empty(t.Take());
         d.HandleState(Connected);
-        Assert.Equal([Opcode.GiveSystemAudioModeStatus, Opcode.ImageViewOn, Opcode.ActiveSource], t.Take().Select(m => m.Opcode!.Value));
+        // The audio system and TV vendor queries, then One Touch Play.
+        Assert.Equal([Opcode.GiveSystemAudioModeStatus, Opcode.GiveDeviceVendorId, Opcode.ImageViewOn, Opcode.ActiveSource], t.Take().Select(m => m.Opcode!.Value));
         Assert.Equal([CecEvent.Connected, CecEvent.ActiveSource], ev.Drain());
         d.HandleState(Connected); // no transition: nothing
         Assert.Empty(t.Take());

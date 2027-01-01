@@ -35,6 +35,7 @@ public sealed partial class CecDevice
     private readonly bool _wakeTv;
     private readonly int _eventBufferCapacity;
     private readonly VolumeTarget _volumeTarget;
+    private readonly bool _matchTvVendor;
     private readonly byte[] _osdNameBytes;
     private readonly Lock _lock = new();
     private readonly List<ChannelWriter<CecEvent>> _readers = [];
@@ -46,6 +47,15 @@ public sealed partial class CecDevice
     private CecKey _lastKey;
     private bool _keyHeld;
     private int _running;
+
+    // The TV's vendor ID: set from a <Device Vendor ID> from logical address
+    // 0, cleared on disconnect.
+    private uint? _tvVendor;
+
+    // The vendor ID last claimed through ICecVendorIdSetter, and whether that
+    // claim is under way (see CecDeviceOptions.MatchTvVendor).
+    private uint? _ownVendor;
+    private bool _reclaiming;
 
     /// <summary>Wraps a transport.</summary>
     /// <param name="transport">The adapter, usually a <see cref="CecAdapter"/>.</param>
@@ -61,6 +71,7 @@ public sealed partial class CecDevice
         _wakeTv = options.WakeTv;
         _eventBufferCapacity = options.EventBufferCapacity;
         _volumeTarget = options.VolumeTarget;
+        _matchTvVendor = options.MatchTvVendor;
         OsdName = ResolveOsdName(transport.OsdName, options.OsdName);
         _osdNameBytes = Encoding.UTF8.GetBytes(OsdName);
     }
@@ -120,6 +131,23 @@ public sealed partial class CecDevice
             lock (_lock)
             {
                 return _audioSystemPresent;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The TV's vendor ID (see <see cref="CecVendor"/>), once the TV has
+    /// reported it with &lt;Device Vendor ID&gt;; null until then. The device
+    /// asks for it each time it connects, and forgets it on disconnect. It
+    /// drives the TV-brand quirks: see "TV brands" in the README.
+    /// </summary>
+    public uint? TvVendorId
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _tvVendor;
             }
         }
     }
@@ -285,44 +313,34 @@ public sealed partial class CecDevice
 
         switch (op)
         {
-            case Opcode.UserControlPressed:
+            // Samsung TVs (Anynet+) send some remote buttons, Return among
+            // them, as <Vendor Remote Button Down/Up> with a key code in place
+            // of <User Control Pressed/Released>; libcec reads them the same way.
+            case Opcode.UserControlPressed or Opcode.VendorRemoteButtonDown:
+                if (!operands.IsEmpty)
                 {
-                    if (operands.IsEmpty)
-                    {
-                        return;
-                    }
-                    var key = (CecKey)operands[0];
-                    CecKey prev;
-                    bool prevHeld;
-                    lock (_lock)
-                    {
-                        (prev, prevHeld) = (_lastKey, _keyHeld);
-                        (_lastKey, _keyHeld) = (key, true);
-                    }
-                    if (prevHeld && prev != key)
-                    {
-                        // A different key without a release in between: release the old one.
-                        Emit(new CecKeyEvent(prev, Pressed: false));
-                    }
-                    Emit(new CecKeyEvent(key, Pressed: true));
-                    break;
+                    KeyDown((CecKey)operands[0]);
                 }
+                break;
 
-            case Opcode.UserControlReleased:
+            case Opcode.UserControlReleased or Opcode.VendorRemoteButtonUp:
+                KeyUp();
+                break;
+
+            case Opcode.VendorCommandWithId:
+                HandleVendorCommandWithId(message, s);
+                break;
+
+            case Opcode.VendorCommand:
+                HandleVendorCommand(message, s);
+                break;
+
+            case Opcode.DeviceVendorId:
+                if (CecVendor.TryRead(operands, out var vendor) && message.Initiator == LogicalAddress.Tv)
                 {
-                    CecKey last;
-                    bool held;
-                    lock (_lock)
-                    {
-                        (last, held) = (_lastKey, _keyHeld);
-                        _keyHeld = false;
-                    }
-                    if (held)
-                    {
-                        Emit(new CecKeyEvent(last, Pressed: false));
-                    }
-                    break;
+                    OnTvVendor(vendor);
                 }
+                break;
 
             case Opcode.GiveOsdName:
                 // The kernel answers this itself for a CecAdapter in follower
@@ -382,10 +400,9 @@ public sealed partial class CecDevice
                 break;
 
             case Opcode.FeatureAbort or Opcode.Abort or Opcode.ReportPowerStatus or Opcode.ReportPhysicalAddress
-                or Opcode.DeviceVendorId or Opcode.CecVersion or Opcode.SetOsdName or Opcode.MenuStatus
+                or Opcode.CecVersion or Opcode.SetOsdName or Opcode.MenuStatus
                 or Opcode.InactiveSource or Opcode.ImageViewOn or Opcode.TextViewOn or Opcode.ReportFeatures
-                or Opcode.VendorCommand or Opcode.VendorCommandWithId or Opcode.VendorRemoteButtonDown
-                or Opcode.VendorRemoteButtonUp or Opcode.GivePhysicalAddress or Opcode.GiveDeviceVendorId
+                or Opcode.GivePhysicalAddress or Opcode.GiveDeviceVendorId
                 or Opcode.GetCecVersion or Opcode.GiveFeatures
                 or Opcode.SetSystemAudioMode or Opcode.SystemAudioModeStatus:
                 // Informational, or answered by the kernel CEC core.
@@ -405,21 +422,48 @@ public sealed partial class CecDevice
     /// <see cref="CecEvent.Connected"/> or <see cref="CecEvent.Disconnected"/>
     /// on a transition. On connection it also sends &lt;Give System Audio Mode
     /// Status&gt; to the audio system (see <see cref="AudioSystemPresent"/>) and
-    /// wakes the TV with <see cref="CecDeviceOptions.WakeTv"/>. <see cref="RunAsync"/> calls
-    /// this; it is public for tests and custom receive loops.
+    /// &lt;Give Device Vendor ID&gt; to the TV (see <see cref="TvVendorId"/>),
+    /// and wakes the TV with <see cref="CecDeviceOptions.WakeTv"/>. While a
+    /// <see cref="CecDeviceOptions.MatchTvVendor"/> re-claim is under way, a
+    /// lost logical address with the physical address still valid is not a
+    /// disconnect. <see cref="RunAsync"/> calls this; it is public for tests
+    /// and custom receive loops.
     /// </summary>
     public void HandleState(CecState state)
     {
-        bool wasConnected, nowConnected;
+        bool wasConnected, nowConnected, reclaiming;
         lock (_lock)
         {
             _state = state;
             wasConnected = _connected;
-            _connected = nowConnected = state.IsConnected;
-            if (state.Physical.IsInvalid)
+            nowConnected = state.IsConnected;
+            reclaiming = _reclaiming && !state.Physical.IsInvalid;
+            if (reclaiming)
             {
-                _audioSystemPresent = false;
+                // The transport is re-claiming the logical address with the
+                // TV's vendor ID: the link is still up, so report nothing and
+                // keep what is known about the bus. The re-claim is over once
+                // an address is claimed again.
+                _reclaiming = !nowConnected;
             }
+            else
+            {
+                _reclaiming = false;
+                _connected = nowConnected;
+                if (state.Physical.IsInvalid)
+                {
+                    _audioSystemPresent = false;
+                }
+                if (!nowConnected)
+                {
+                    _tvVendor = null;
+                }
+            }
+        }
+        if (reclaiming)
+        {
+            LogAdapterStateReclaiming(_logger, state.Physical, (byte)state.Logical, !nowConnected);
+            return;
         }
         LogAdapterState(_logger, state.Physical, (byte)state.Logical);
         if (nowConnected && !wasConnected)
@@ -429,6 +473,9 @@ public sealed partial class CecDevice
             // reply (or anything else from address 5) sets AudioSystemPresent.
             // Transmit results arrive asynchronously, so an ack isn't used.
             Send(new CecMessage(state.Logical, LogicalAddress.AudioSystem, Opcode.GiveSystemAudioModeStatus));
+            // Ask the TV for its vendor ID, for the TV-brand quirks
+            // (CecDevice.Vendor.cs). Its <Device Vendor ID> reply is handled in Handle.
+            Send(new CecMessage(state.Logical, LogicalAddress.Tv, Opcode.GiveDeviceVendorId));
             if (_wakeTv)
             {
                 OneTouchPlay();
@@ -564,6 +611,9 @@ public sealed partial class CecDevice
 
     [LoggerMessage(Level = LogLevel.Information, Message = "cec: adapter state: physical {Physical} logical {Logical}")]
     private static partial void LogAdapterState(ILogger logger, PhysicalAddress physical, byte logical);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "cec: adapter state: physical {Physical} logical {Logical} (re-claiming with the TV's vendor ID: {Reclaiming})")]
+    private static partial void LogAdapterStateReclaiming(ILogger logger, PhysicalAddress physical, byte logical, bool reclaiming);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "cec: transmit failed: {Message}")]
     private static partial void LogTransmitFailed(ILogger logger, CecMessage message, Exception exception);

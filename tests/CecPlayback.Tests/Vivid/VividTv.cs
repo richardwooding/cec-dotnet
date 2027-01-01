@@ -96,8 +96,15 @@ internal sealed unsafe class VividTv : IDisposable
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
     private readonly FileDescriptor _fd;
+    private readonly bool _audioSystem;
+    private readonly uint _vendorId;
 
-    private VividTv(FileDescriptor fd) => _fd = fd;
+    private VividTv(FileDescriptor fd, bool audioSystem, uint vendorId)
+    {
+        _fd = fd;
+        _audioSystem = audioSystem;
+        _vendorId = vendorId;
+    }
 
     /// <summary>Everything received so far, oldest first.</summary>
     public List<CecMessage> Seen { get; } = [];
@@ -111,14 +118,19 @@ internal sealed unsafe class VividTv : IDisposable
     /// Opens the TV. With <paramref name="audioSystem"/> the same adapter also
     /// claims logical address 5 (an audio system), so the bus has a soundbar
     /// on it; <see cref="Transmit"/> can then send from either address.
+    /// With <paramref name="vendorId"/> the TV claims its address with that
+    /// vendor ID: the kernel broadcasts it with &lt;Device Vendor ID&gt; and
+    /// answers &lt;Give Device Vendor ID&gt; with it. Disposing the TV then
+    /// claims its address again with no vendor ID, so later tests find a
+    /// plain TV.
     /// </summary>
-    public static VividTv Open(string path, bool audioSystem = false)
+    public static VividTv Open(string path, bool audioSystem = false, uint vendorId = CecAbi.VendorIdNone)
     {
         var fd = OpenBlocking(path);
-        var tv = new VividTv(fd);
+        var tv = new VividTv(fd, audioSystem, vendorId);
         var mode = CecAbi.ModeInitiator | CecAbi.ModeFollower;
         Check(Libc.Ioctl(fd, CecAbi.SMode, ref mode), "TV: set mode");
-        tv.Claim(audioSystem);
+        tv.Claim(audioSystem, vendorId);
         return tv;
     }
 
@@ -137,13 +149,13 @@ internal sealed unsafe class VividTv : IDisposable
     /// answering polls on vivid, and the kernel then falls back to 14
     /// (Specific): reclaim until it lands on 0.
     /// </summary>
-    private void Claim(bool audioSystem)
+    private void Claim(bool audioSystem, uint vendorId)
     {
         var want = new CecLogAddrs
         {
             CecVersion = CecAbi.CecVersion14,
             NumLogAddrs = (byte)(audioSystem ? 2 : 1),
-            VendorId = CecAbi.VendorIdNone,
+            VendorId = vendorId,
         };
         ((Span<byte>)want.LogAddr).Fill(CecAbi.LogAddrInvalid);
         "TV"u8.CopyTo(want.OsdName);
@@ -157,12 +169,22 @@ internal sealed unsafe class VividTv : IDisposable
             want.AllDeviceTypes[1] = AllDevtypeAudioSystem;
         }
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        while (true)
+        for (var claims = 0; ; claims++)
         {
             var cur = default(CecLogAddrs);
             Check(Libc.Ioctl(_fd, CecAbi.AdapGLogAddrs, ref cur), "TV: get addrs");
             if (cur.SameConfigurationAs(want) && cur.Primary == 0 && (!audioSystem || cur.LogAddr[1] == (byte)CecPlayback.LogicalAddress.AudioSystem))
             {
+                if (claims > 0)
+                {
+                    // The claim returns before the kernel's announcements
+                    // (<Report Physical Address> from each address, <Device
+                    // Vendor ID>) are on the bus. Transmits go out in order,
+                    // so a blocking poll of an unused address waits for them:
+                    // a device opened next must not mistake them for replies
+                    // (from address 5, say) to its own queries.
+                    Transmit(CecMessage.Poll(CecPlayback.LogicalAddress.Tv, CecPlayback.LogicalAddress.Specific));
+                }
                 return;
             }
             Assert.True(DateTime.UtcNow < deadline, $"TV did not get logical address 0{(audioSystem ? " and 5" : "")} (last: {cur.Primary}, {cur.LogAddr[1]})");
@@ -275,7 +297,20 @@ internal sealed unsafe class VividTv : IDisposable
         }
     }
 
-    public void Dispose() => _fd.Dispose();
+    public void Dispose()
+    {
+        try
+        {
+            if (_vendorId != CecAbi.VendorIdNone)
+            {
+                Claim(_audioSystem, CecAbi.VendorIdNone);
+            }
+        }
+        finally
+        {
+            _fd.Dispose();
+        }
+    }
 }
 
 /// <summary>Helpers that drive the playback adapter directly.</summary>
