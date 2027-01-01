@@ -77,27 +77,8 @@ public sealed partial class CecAdapter : ICecTransport, IAsyncDisposable
     public static CecAdapter Open(string path = "/dev/cec0", string? osdName = null, ILogger? logger = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        if (!OperatingSystem.IsLinux())
-        {
-            throw new PlatformNotSupportedException("CecAdapter needs the Linux kernel CEC framework (/dev/cecN); it is not available on this OS. CecDevice works on any OS with your own ICecTransport.");
-        }
-        if (RuntimeInformation.ProcessArchitecture is Architecture.Ppc64le)
-        {
-            throw new PlatformNotSupportedException("CecAdapter does not know the ioctl encoding of this CPU architecture.");
-        }
-
-        var fd = new FileDescriptor(Libc.Open(path, Libc.ORdWr | Libc.ONonBlock | Libc.OCloExec));
-        if (fd.IsInvalid)
-        {
-            var errno = Marshal.GetLastPInvokeError();
-            fd.SetHandleAsInvalid();
-            throw errno switch
-            {
-                Libc.ENoEnt => new FileNotFoundException($"cec: open {path}: {Libc.StrError(errno)}", path),
-                Libc.EAcces => new UnauthorizedAccessException($"cec: open {path}: {Libc.StrError(errno)}"),
-                _ => new CecException($"cec: open {path}: {Libc.StrError(errno)}", errno),
-            };
-        }
+        ThrowIfUnsupported();
+        var fd = OpenNode(path, Libc.ORdWr | Libc.ONonBlock | Libc.OCloExec);
         FileDescriptor? wake = null;
         try
         {
@@ -119,6 +100,66 @@ public sealed partial class CecAdapter : ICecTransport, IAsyncDisposable
             fd.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Reads a CEC device's physical address without opening it as an
+    /// adapter: nothing is claimed, nothing is sent on the bus and the mode
+    /// is not changed.
+    /// </summary>
+    /// <param name="path">The device node, e.g. <c>/dev/cec0</c>.</param>
+    /// <returns>
+    /// The physical address, or <see cref="PhysicalAddress.Invalid"/> (f.f.f.f)
+    /// when no TV is connected to that HDMI port. On a board with several
+    /// ports (a Raspberry Pi 4 has <c>/dev/cec0</c> and <c>/dev/cec1</c>) this
+    /// tells which one the TV is on.
+    /// </returns>
+    /// <remarks>
+    /// Opens the node read-only and non-blocking, issues
+    /// <c>CEC_ADAP_G_PHYS_ADDR</c> and closes it again.
+    /// </remarks>
+    /// <exception cref="PlatformNotSupportedException">Not on Linux (or on a CPU whose ioctl encoding this library does not know).</exception>
+    /// <exception cref="FileNotFoundException">No such device node.</exception>
+    /// <exception cref="UnauthorizedAccessException">No read access to it (on Raspberry Pi OS, join the <c>video</c> group).</exception>
+    /// <exception cref="CecException">The node could not be opened for another reason, or is not a CEC adapter.</exception>
+    public static PhysicalAddress ReadPhysicalAddress(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ThrowIfUnsupported();
+        using var fd = OpenNode(path, Libc.ORdOnly | Libc.ONonBlock | Libc.OCloExec);
+        ushort phys = 0;
+        Check(Libc.Ioctl(fd, CecAbi.AdapGPhysAddr, ref phys), "read physical address");
+        return new PhysicalAddress(phys);
+    }
+
+    private static void ThrowIfUnsupported()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            throw new PlatformNotSupportedException("CecAdapter needs the Linux kernel CEC framework (/dev/cecN); it is not available on this OS. CecDevice works on any OS with your own ICecTransport.");
+        }
+        if (RuntimeInformation.ProcessArchitecture is Architecture.Ppc64le)
+        {
+            throw new PlatformNotSupportedException("CecAdapter does not know the ioctl encoding of this CPU architecture.");
+        }
+    }
+
+    /// <summary>Opens a device node, mapping errno as <see cref="Open"/> documents.</summary>
+    private static FileDescriptor OpenNode(string path, int flags)
+    {
+        var fd = new FileDescriptor(Libc.Open(path, flags));
+        if (fd.IsInvalid)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            fd.SetHandleAsInvalid();
+            throw errno switch
+            {
+                Libc.ENoEnt => new FileNotFoundException($"cec: open {path}: {Libc.StrError(errno)}", path),
+                Libc.EAcces => new UnauthorizedAccessException($"cec: open {path}: {Libc.StrError(errno)}"),
+                _ => new CecException($"cec: open {path}: {Libc.StrError(errno)}", errno),
+            };
+        }
+        return fd;
     }
 
     /// <summary>The device node this adapter was opened from.</summary>

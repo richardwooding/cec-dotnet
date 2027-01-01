@@ -312,6 +312,23 @@ internal static class VividPlayback
         }
     }
 
+    /// <summary>Drops whatever logical addresses the playback adapter has configured.</summary>
+    public static void Clear(string path)
+    {
+        using var fd = VividTv.OpenBlocking(path);
+        var none = default(CecLogAddrs);
+        VividTv.Check(Libc.Ioctl(fd, CecAbi.AdapSLogAddrs, ref none), "playback: clear log addrs");
+    }
+
+    /// <summary>The playback adapter's logical address configuration, read on a fresh fd.</summary>
+    public static CecLogAddrs LogAddrs(string path)
+    {
+        using var fd = VividTv.OpenBlocking(path);
+        var cur = default(CecLogAddrs);
+        VividTv.Check(Libc.Ioctl(fd, CecAbi.AdapGLogAddrs, ref cur), "playback: get log addrs");
+        return cur;
+    }
+
     /// <summary>The playback adapter's current primary logical address, read on a fresh fd.</summary>
     public static byte? Primary(string path)
     {

@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## 0.1.4 (unreleased)
+
+- `CecAdapter.ReadPhysicalAddress(path)`: reads a CEC device's physical
+  address without opening it as an adapter (read-only, non-blocking; nothing
+  is claimed or sent and the mode is left alone). It is
+  `PhysicalAddress.Invalid` when no TV is connected to that HDMI port, so on
+  a board with several ports (a Raspberry Pi 4 has two) it tells which one
+  the TV is on. A port of the Go library's `ReadPhysAddr` (v0.1.4).
+
+## 0.1.3
 
 - Volume keys: `CecDevice.VolumeUp()`, `VolumeDown()` and `Mute()` send
   `<User Control Pressed>` / `<User Control Released>` with the Volume Up,
