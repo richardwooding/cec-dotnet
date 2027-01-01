@@ -207,6 +207,14 @@ public sealed class VividTests
             }
             Assert.Equal(PhysicalAddress.Invalid, pa);
         }
+        // Plugging back in takes effect asynchronously: wait for the address
+        // to return, so the next test does not find the kernel mid-claim.
+        var back = DateTime.UtcNow + Timeout;
+        while (CecAdapter.ReadPhysicalAddress(env.Playback).IsInvalid)
+        {
+            Assert.True(DateTime.UtcNow < back, "the playback node did not get its address back");
+            Thread.Sleep(20);
+        }
     }
 
     [Fact]
