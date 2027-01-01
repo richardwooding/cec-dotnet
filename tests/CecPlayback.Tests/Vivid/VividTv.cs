@@ -281,6 +281,8 @@ internal sealed unsafe class VividTv : IDisposable
 /// <summary>Helpers that drive the playback adapter directly.</summary>
 internal static class VividPlayback
 {
+    private const int Ebusy = 16;
+
     /// <summary>
     /// Leaves the playback adapter claimed at <paramref name="want"/> with
     /// exactly the configuration <see cref="CecAdapter.Open"/> asks for with
@@ -306,10 +308,37 @@ internal static class VividPlayback
             }
             Assert.True(DateTime.UtcNow < deadline, $"{path}: could not claim logical address {want}");
             var none = default(CecLogAddrs);
-            VividTv.Check(Libc.Ioctl(fd, CecAbi.AdapSLogAddrs, ref none), "playback: clear log addrs");
-            var la = config;
-            VividTv.Check(Libc.Ioctl(fd, CecAbi.AdapSLogAddrs, ref la), "playback: claim");
+            var rc = Libc.Ioctl(fd, CecAbi.AdapSLogAddrs, ref none);
+            if (rc == 0)
+            {
+                var la = config;
+                rc = Libc.Ioctl(fd, CecAbi.AdapSLogAddrs, ref la);
+            }
+            if (rc == Ebusy)
+            {
+                // The kernel is still claiming, e.g. right after a replug.
+                Thread.Sleep(50);
+                continue;
+            }
+            VividTv.Check(rc, "playback: clear and claim log addrs");
         }
+    }
+
+    /// <summary>Drops whatever logical addresses the playback adapter has configured.</summary>
+    public static void Clear(string path)
+    {
+        using var fd = VividTv.OpenBlocking(path);
+        var none = default(CecLogAddrs);
+        VividTv.Check(Libc.Ioctl(fd, CecAbi.AdapSLogAddrs, ref none), "playback: clear log addrs");
+    }
+
+    /// <summary>The playback adapter's logical address configuration, read on a fresh fd.</summary>
+    public static CecLogAddrs LogAddrs(string path)
+    {
+        using var fd = VividTv.OpenBlocking(path);
+        var cur = default(CecLogAddrs);
+        VividTv.Check(Libc.Ioctl(fd, CecAbi.AdapGLogAddrs, ref cur), "playback: get log addrs");
+        return cur;
     }
 
     /// <summary>The playback adapter's current primary logical address, read on a fresh fd.</summary>

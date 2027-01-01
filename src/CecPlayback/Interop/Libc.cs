@@ -40,6 +40,7 @@ internal static unsafe partial class Libc
     private const string Lib = "libc";
 
     // Flags and values shared by x86, arm, arm64, riscv64, loongarch64 and s390x.
+    public const int ORdOnly = 0x0;
     public const int ORdWr = 0x2;
     public const int ONonBlock = 0x800;
     public const int OCloExec = 0x80000;

@@ -132,6 +132,38 @@ soundbar yet. TVs and soundbars differ in which of these messages they
 accept, so if volume doesn't change, try the other `VolumeTarget`.
 Reports are welcome.
 
+### Which HDMI port?
+
+A board can have more than one HDMI port, each with its own CEC device (a
+Raspberry Pi 4 has `/dev/cec0` and `/dev/cec1`).
+`CecAdapter.ReadPhysicalAddress(path)` reads a device's physical address
+without claiming anything or sending on the bus; it is
+`PhysicalAddress.Invalid` (f.f.f.f) when no TV is connected to that port:
+
+```csharp
+foreach (var path in Directory.GetFiles("/dev", "cec*"))
+{
+    try
+    {
+        if (CecAdapter.ReadPhysicalAddress(path) is { IsInvalid: false } pa)
+        {
+            Console.WriteLine($"the TV is on {path} at {pa}");
+        }
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+    {
+        // Not readable, or not a CEC adapter: skip it.
+    }
+}
+```
+
+It throws what `CecAdapter.Open` throws when the node can't be opened
+(`FileNotFoundException`, `UnauthorizedAccessException`, or a `CecException`
+with the errno), and a `CecException` starting `cec: read physical address:`
+when the ioctl fails, for example on a node that isn't a CEC adapter.
+The Go library's version of this was checked on a Raspberry Pi 4 with the TV
+on the second port; this port is tested against vivid.
+
 ### The remote example
 
 [`examples/Remote`](examples/Remote) prints the keys you press:

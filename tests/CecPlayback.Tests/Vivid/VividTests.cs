@@ -159,6 +159,64 @@ public sealed class VividTests
         Assert.Equal(new byte[] { 0x10, 0x00, 0x04 }, m.Operands.ToArray());
     }
 
+    /// <summary>
+    /// ReadPhysicalAddress on both nodes: the TV is 0.0.0.0 and the playback
+    /// node 1.0.0.0, read without claiming (its configuration is left empty).
+    /// </summary>
+    [Fact]
+    public void ReadPhysicalAddress_reads_without_claiming()
+    {
+        var env = VividEnv.Get();
+        env.Hotplug?.Plug();
+        using var tv = VividTv.Open(env.Tv);
+        VividPlayback.Clear(env.Playback);
+        try
+        {
+            Assert.Equal(new PhysicalAddress(0), CecAdapter.ReadPhysicalAddress(env.Tv));
+            Assert.Equal(OurPhys, CecAdapter.ReadPhysicalAddress(env.Playback));
+            var after = VividPlayback.LogAddrs(env.Playback);
+            Assert.Equal(0, after.NumLogAddrs);
+            Assert.Equal(0, after.LogAddrMask);
+        }
+        finally
+        {
+            VividPlayback.Configure(env.Playback, AdapterName);
+        }
+    }
+
+    /// <summary>With the cable out, the playback node reads f.f.f.f.</summary>
+    [Fact]
+    public void ReadPhysicalAddress_is_invalid_while_unplugged()
+    {
+        var env = VividEnv.Get();
+        if (env.Hotplug is not { } h)
+        {
+            Assert.Skip("set CEC_TEST_VIDEO and CEC_TEST_CONNECT to run");
+            return;
+        }
+        h.Plug();
+        using (h.Replug())
+        {
+            h.Unplug();
+            var deadline = DateTime.UtcNow + Timeout;
+            var pa = CecAdapter.ReadPhysicalAddress(env.Playback);
+            while (!pa.IsInvalid && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(50);
+                pa = CecAdapter.ReadPhysicalAddress(env.Playback);
+            }
+            Assert.Equal(PhysicalAddress.Invalid, pa);
+        }
+        // Plugging back in takes effect asynchronously: wait for the address
+        // to return, so the next test does not find the kernel mid-claim.
+        var back = DateTime.UtcNow + Timeout;
+        while (CecAdapter.ReadPhysicalAddress(env.Playback).IsInvalid)
+        {
+            Assert.True(DateTime.UtcNow < back, "the playback node did not get its address back");
+            Thread.Sleep(20);
+        }
+    }
+
     [Fact]
     public async Task Reopening_with_the_same_name_keeps_the_address()
     {
