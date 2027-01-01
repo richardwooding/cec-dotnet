@@ -89,14 +89,14 @@ internal struct CecLogAddrs
     public readonly byte? Primary =>
         NumLogAddrs > 0 && LogAddr[0] != CecAbi.LogAddrInvalid ? LogAddr[0] : null;
 
-    /// <summary>A request to claim one playback logical address with the given (already truncated) OSD name.</summary>
-    public static CecLogAddrs Playback(ReadOnlySpan<byte> osdName)
+    /// <summary>A request to claim one playback logical address with the given (already truncated) OSD name and vendor ID (none by default).</summary>
+    public static CecLogAddrs Playback(ReadOnlySpan<byte> osdName, uint vendorId = CecAbi.VendorIdNone)
     {
         var la = new CecLogAddrs
         {
             CecVersion = CecAbi.CecVersion14,
             NumLogAddrs = 1,
-            VendorId = CecAbi.VendorIdNone,
+            VendorId = vendorId,
             Flags = CecAbi.LogAddrsFlAllowUnregFallback,
         };
         ((Span<byte>)la.LogAddr).Fill(CecAbi.LogAddrInvalid);

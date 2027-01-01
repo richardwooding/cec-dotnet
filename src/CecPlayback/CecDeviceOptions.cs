@@ -39,6 +39,22 @@ public sealed record CecDeviceOptions
     /// been seen on the bus, otherwise the TV.
     /// </summary>
     public VolumeTarget VolumeTarget { get; init; }
+
+    /// <summary>
+    /// Claim the TV's vendor ID once the TV reports it, for an LG, Panasonic,
+    /// Toshiba or Philips TV. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// Some of these TVs only start their vendor handshakes (LG SimpLink,
+    /// Panasonic's extra remote buttons) with a device of their own brand;
+    /// libcec imitates them the same way. The transport must implement
+    /// <see cref="ICecVendorIdSetter"/>, as <see cref="CecAdapter"/> does
+    /// (otherwise the device logs a warning): it drops and re-claims the
+    /// logical address, which the device does not report as a disconnect, and
+    /// vivid may hand out the next playback address (8 instead of 4) on that
+    /// claim. See "TV brands" in the README.
+    /// </remarks>
+    public bool MatchTvVendor { get; init; }
 }
 
 /// <summary>Where a <see cref="CecDevice"/> sends volume keys.</summary>

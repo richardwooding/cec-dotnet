@@ -16,12 +16,14 @@
 #   CONTAINER   container tool (default podman)
 #   IMAGE       .NET SDK image (default mcr.microsoft.com/dotnet/sdk:10.0)
 #   PLATFORM    image platform (default linux/<host arch>)
+#   VOLUME_PREFIX  prefix of the NuGet and build cache volumes (default cec-dotnet)
 set -eu
 
 : "${CEC_TEST_TV:?set CEC_TEST_TV, e.g. /dev/cec0}"
 : "${CEC_TEST_PLAYBACK:?set CEC_TEST_PLAYBACK, e.g. /dev/cec1}"
 CONTAINER=${CONTAINER:-podman}
 IMAGE=${IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+VOLUME_PREFIX=${VOLUME_PREFIX:-cec-dotnet}
 if [ -z "${PLATFORM:-}" ]; then
 	case $(uname -m) in
 	arm64 | aarch64) PLATFORM=linux/arm64 ;;
@@ -53,7 +55,7 @@ exec "$CONTAINER" run --rm --platform "$PLATFORM" $devices $envs \
 	--security-opt label=disable \
 	-e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
 	-v "$root:/src:ro" -w /src \
-	-v cec-dotnet-nuget:/root/.nuget/packages \
-	-v cec-dotnet-artifacts:/artifacts \
+	-v "$VOLUME_PREFIX-nuget:/root/.nuget/packages" \
+	-v "$VOLUME_PREFIX-artifacts:/artifacts" \
 	"$IMAGE" dotnet test --project tests/CecPlayback.Tests/CecPlayback.Tests.csproj \
 	--artifacts-path /artifacts "$@"
